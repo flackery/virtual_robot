@@ -10,13 +10,25 @@ import com.qualcomm.robotcore.hardware.ServoImpl
 import com.qualcomm.robotcore.hardware.TouchSensor
 import com.qualcomm.robotcore.hardware.TouchSensorImpl
 import com.qualcomm.robotcore.hardware.configuration.MotorType
+import javafx.fxml.FXML
+import javafx.scene.text.Text
+import org.dyn4j.dynamics.Body
+import org.dyn4j.dynamics.BodyFixture
+import org.dyn4j.geometry.Rectangle
 import org.dyn4j.geometry.Transform
+import org.dyn4j.geometry.Vector2
+import org.dyn4j.world.NarrowphaseCollisionData
+import org.dyn4j.world.listener.CollisionListenerAdapter
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit
 import org.firstinspires.ftc.robotcore.external.navigation.Pose2D
 import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit
 import virtual_robot.controller.BotConfig
+import virtual_robot.controller.Game
 import virtual_robot.controller.VirtualField
+import virtual_robot.game_elements.classes.Ball
+import virtual_robot.games.RaybotBioBuzz
+import virtual_robot.robots.ControlsElements
 import virtual_robot.util.Vel2D
 import kotlin.math.PI
 import kotlin.math.abs
@@ -30,7 +42,9 @@ import kotlin.math.min
  *    team's OpModes and Pedro Constants run unmodified;
  *  - the team's mechanism hardware (intake, catapult retract motor, clutch servo, ramp servo,
  *    limit switch), which have no graphics but behave well enough for the code to run;
- *  - a Pinpoint that moves the robot on screen when the OpMode sets the pose.
+ *  - a Pinpoint that moves the robot on screen when the OpMode sets the pose;
+ *  - balls (RaybotBioBuzz game): the intake collects them, the catapult throws them, and the number
+ *    held is shown on the robot. The rules and settings are in RaybotBallLogic.kt.
  *
  * Catapult model: when the clutch servo ("blastOff") is at the RELEASED position the arm springs
  * up (fires). When it is ENGAGED, the retract motor winds the arm down; after
@@ -45,7 +59,7 @@ import kotlin.math.min
  *  - Kotlin code calls the Java simulator classes (and Java calls this class) with no glue code.
  */
 @BotConfig(name = "Raybot (Raybotics)", filename = "raybot")
-class RaybotSim : MecDynamicBot() {
+class RaybotSim : MecDynamicBot(), ControlsElements {
 
     // A companion object holds what Java would make `static`.
     // `const val` is a compile-time constant, like Java `static final double`.
@@ -55,6 +69,13 @@ class RaybotSim : MecDynamicBot() {
         private const val CLUTCH_RELEASED_POSITION = 0.2
         // Must be below the team's MAX_FULL_RETRACT_TICKS failsafe (1300) so the switch, not the failsafe, stops it
         private const val CATAPULT_TRAVEL_TICKS = 1000.0
+
+        // Ball handling sizes, inches (robot is 18 x 18; the robot's front is +y in its own frame)
+        private const val INTAKE_WIDTH = 14.0
+        private const val INTAKE_DEPTH = 4.0
+        private const val INTAKE_CENTER_FORWARD = 8.0   // spans 6..10 in: pokes 1 in past the front bumper
+        private const val LAUNCH_START_DISTANCE = 9.0   // thrown balls start at the robot's back (or front) edge
+        private const val LAUNCH_SPREAD = 3.0           // sideways gap between balls thrown together
     }
 
     private val mechanismController = DcMotorControllerImpl()
@@ -69,6 +90,16 @@ class RaybotSim : MecDynamicBot() {
 
     private var armTicks = 0.0              // 0 = arm up (fired), CATAPULT_TRAVEL_TICKS = loaded
     private var lastRetractPosition = 0.0
+    private var wasEngaged = false          // clutch state last frame, to spot the moment it releases
+
+    // Balls inside the robot, and a ball the intake touched during the physics step (loaded after it)
+    private val held = mutableListOf<Ball>()
+    private var ballToLoad: Ball? = null    // `Ball?` = may be null; Kotlin makes you check before using it
+    private lateinit var intakeFixture: BodyFixture
+
+    // Held-ball count drawn on the robot (raybot.fxml)
+    @field:FXML
+    private lateinit var heldText: Text
 
     override fun createHardwareMap() {
         super.createHardwareMap()
@@ -164,6 +195,39 @@ class RaybotSim : MecDynamicBot() {
         limitSwitch = hardwareMap.get(TouchSensor::class.java, "limitSwitch") as TouchSensorImpl
         hardwareMap.setActive(false)
         limitSwitch.update(true) // arm starts up
+
+        // Intake: a "sensor" fixture across the front. It notices balls touching it without pushing them.
+        intakeFixture = chassisBody.addFixture(
+            Rectangle(INTAKE_WIDTH / VirtualField.INCHES_PER_METER, INTAKE_DEPTH / VirtualField.INCHES_PER_METER)
+        )
+        intakeFixture.shape.translate(0.0, INTAKE_CENTER_FORWARD / VirtualField.INCHES_PER_METER)
+        intakeFixture.isSensor = true
+
+        // `object : X() { ... }` is Kotlin's anonymous class, like Java's `new X() { ... }`
+        world.addCollisionListener(object : CollisionListenerAdapter<Body, BodyFixture>() {
+            override fun collision(collision: NarrowphaseCollisionData<Body, BodyFixture>): Boolean =
+                handleIntakeCollision(collision)
+        })
+    }
+
+    /**
+     * Called by the physics engine during its step. Bodies can't be removed mid-step, so a ball to
+     * collect is only remembered here and loaded in updateStateAndSensors.
+     * Returns false to tell the engine to ignore this contact.
+     */
+    private fun handleIntakeCollision(collision: NarrowphaseCollisionData<Body, BodyFixture>): Boolean {
+        val other = when (intakeFixture) {
+            collision.fixture1 -> collision.body2
+            collision.fixture2 -> collision.body1
+            else -> return true                  // not the intake: let the physics handle it normally
+        }
+        val ball = other.userData as? Ball ?: return true   // `as?` = cast, or null if it isn't a Ball
+        if (ballToLoad == null &&
+            shouldCollect(ball.status, intakeMotor.velocity, rampServo.internalPosition, held.size)
+        ) {
+            ballToLoad = ball
+        }
+        return false
     }
 
     @Synchronized
@@ -177,8 +241,16 @@ class RaybotSim : MecDynamicBot() {
         val delta = abs(retractPosition - lastRetractPosition)
         lastRetractPosition = retractPosition
 
+        // Load a ball the intake touched during this step's physics
+        ballToLoad?.let { ball ->
+            ball.setStatus(BallStatus.HELD)
+            held.add(ball)
+            ballToLoad = null
+        }
+
         val clutch = blastOff.internalPosition
         val clutchEngaged = abs(clutch - CLUTCH_ENGAGED_POSITION) < abs(clutch - CLUTCH_RELEASED_POSITION)
+        val armWound = armTicks >= CATAPULT_TRAVEL_TICKS      // before a release below resets armTicks
 
         // In Kotlin, `if` is an expression: it produces a value you can assign
         armTicks = if (clutchEngaged) {
@@ -189,6 +261,53 @@ class RaybotSim : MecDynamicBot() {
 
         // Normally-closed switch: "pressed" until the arm reaches the bottom
         limitSwitch.update(armTicks < CATAPULT_TRAVEL_TICKS)
+
+        if (shouldLaunch(wasEngaged, clutchEngaged, armWound)) launchHeldBalls()
+        wasEngaged = clutchEngaged
+    }
+
+    /** Throw every held ball, side by side, from the robot's back (or front) edge. */
+    private fun launchHeldBalls() {
+        val (vx, vy) = launchVelocityInchesPerSec(headingRadians)
+        val forward = if (RaybotSimSettings.launchDirection == LaunchDirection.FORWARD) 1.0 else -1.0
+        // `forEachIndexed` loops with the position in the list: 1 ball -> offset 0; 2 -> -1.5, +1.5; 3 -> -3, 0, +3
+        held.forEachIndexed { i, ball ->
+            val sideways = (i - (held.size - 1) / 2.0) * LAUNCH_SPREAD
+            // Robot frame (sideways, forward) inches -> world inches
+            val start = chassisBody.getWorldPoint(
+                Vector2(sideways, forward * LAUNCH_START_DISTANCE).multiply(1.0 / VirtualField.INCHES_PER_METER)
+            ).multiply(VirtualField.INCHES_PER_METER)
+            ball.launch(start.x, start.y, vx, vy)
+        }
+        held.clear()
+    }
+
+    /** "Preload" button (before INIT): top the robot up with spare balls. */
+    @Synchronized
+    override fun preloadElements(game: Game) {
+        if (game !is RaybotBioBuzz) return      // `!is` = "is not an instance of"
+        Ball.spares().take(preloadCount(held.size, Ball.spares().size)).forEach { ball ->
+            ball.setStatus(BallStatus.HELD)
+            held.add(ball)
+        }
+        updateDisplay()
+    }
+
+    /** "Reset game elements" button: the robot drops what it holds (the balls go back to spares). */
+    @Synchronized
+    override fun clearLoadedElements(game: Game) {
+        if (game !is RaybotBioBuzz) return
+        held.forEach { it.setStatus(BallStatus.OFF_FIELD) }
+        held.clear()
+        ballToLoad = null
+        updateDisplay()
+    }
+
+    @Synchronized
+    override fun updateDisplay() {
+        super.updateDisplay()
+        heldText.text = held.size.toString()
+        heldText.isVisible = held.isNotEmpty()
     }
 
     override fun powerDownAndReset() {

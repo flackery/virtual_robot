@@ -65,5 +65,5 @@ public class Config {
     /**
      *  Default Robot Configuration
      */
-    public static final Class<? extends VirtualBot> DEFAULT_BOT = MecanumBot.class;
+    public static final Class<? extends VirtualBot> DEFAULT_BOT = virtual_robot.robots.classes.RaybotSim.class;
 }

@@ -4,3 +4,4 @@ out/
 .idea/workspace.xml
 # Raybotics team code copied in by sync_raybotics.sh
 TeamCode/src/org/firstinspires/ftc/teamcode/raybotics/
+out_test/

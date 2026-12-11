@@ -83,7 +83,7 @@ public class HardwareMap implements Iterable<HardwareDevice>{
      */
     private List<HardwareDevice> allDevicesList = new ArrayList<>();
 
-    public Context appContext;
+    public Context appContext = new Context();
 
     /**
      * INTERNAL USE ONLY!!!

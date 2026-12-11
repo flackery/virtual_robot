@@ -4,4 +4,7 @@ out/
 .idea/workspace.xml
 # Raybotics team code copied in by sync_raybotics.sh
 TeamCode/src/org/firstinspires/ftc/teamcode/raybotics/
+TeamCode/assets/
+# Stand-in for the robot's /sdcard/FIRST folder (see AppUtil)
+FIRST/
 out_test/

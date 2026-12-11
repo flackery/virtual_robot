@@ -11,6 +11,8 @@
 <?import javafx.scene.paint.Stop?>
 <?import javafx.scene.shape.Circle?>
 <?import javafx.scene.shape.Rectangle?>
+<?import javafx.scene.text.Font?>
+<?import javafx.scene.text.Text?>
 
 <!--The root node is a Group object; this object has a stack of multiple children.  Tne
     fx:controller attribute indicates that ArmBot is the controller class-->
@@ -76,5 +78,11 @@
             <Rectangle fx:id="rightDistalPhalanx" arcHeight="5.0" arcWidth="5.0" fill="MAGENTA" height="5.0" stroke="BLACK" strokeType="INSIDE" width="10.0" x="50.0" />
          </children>
       </Group>
+
+      <!--Number of balls the robot holds, drawn on top (RaybotSim.updateDisplay sets it; hidden when 0)-->
+      <Text fx:id="heldText" fill="WHITE" stroke="BLACK" strokeWidth="1.0" text="0" textAlignment="CENTER"
+            textOrigin="CENTER" visible="false" x="30.5" y="37.5">
+         <font><Font name="System Bold" size="24.0" /></font>
+      </Text>
     </children>
 </Group>

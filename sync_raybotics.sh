@@ -15,8 +15,19 @@ rm -rf "$DEST" && mkdir -p "$DEST"
 # Skip Pedro auto-tuning (needs com.pedropathing.tuning.autotune, which virtual_robot doesn't bundle)
 rsync -a --exclude 'pedro/procedures/' --exclude 'pedro/Tuning.java' --exclude '*.md' "$SRC/" "$DEST/"
 
+# Files built into the robot app (e.g. autos/AutoSeraph.pp.json path files). The simulator's
+# AssetManager reads them from TeamCode/assets, the way the robot reads them from the app.
+ASSETS="$TEAM_REPO/TeamCode/src/main/assets"
+rm -rf TeamCode/assets
+if [ -d "$ASSETS" ]; then
+  mkdir -p TeamCode/assets && rsync -a --exclude .DS_Store "$ASSETS/" TeamCode/assets/
+fi
+
 # Simulator-only replacements (e.g. Pedro tuning for the simulated robot instead of the real one)
 rsync -a raybotics_sim_overrides/ "$DEST/"
 
 echo "Synced from $(git -C "$TEAM_REPO" rev-parse --abbrev-ref HEAD)@$(git -C "$TEAM_REPO" rev-parse --short HEAD):"
-find "$DEST" -name '*.java' | sed "s|$DEST/|  |" | sort
+find "$DEST" \( -name '*.java' -o -name '*.kt' \) | sed "s|$DEST/|  |" | sort
+if [ -d TeamCode/assets ]; then
+  find TeamCode/assets -type f | sed "s|TeamCode/assets/|  assets/|" | sort
+fi
